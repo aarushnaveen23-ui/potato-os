@@ -41,3 +41,5 @@ jobs:
           fi
           git commit -m "Replace source archive with POTATO OS project files"
           git push origin HEAD:main
+
+# Re-trigger after enabling the materializer workflow.
