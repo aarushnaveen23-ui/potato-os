@@ -1,0 +1,43 @@
+name: Expand POTATO OS source tree
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/materialize-source.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  materialize:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Expand the source archive into repository folders
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="POTATO-OS-v0.1.0-source.zip"
+          test -s "$archive"
+          rm -rf /tmp/potato-os-extract
+          mkdir -p /tmp/potato-os-extract
+          unzip -q "$archive" -d /tmp/potato-os-extract
+          source_dir="/tmp/potato-os-extract/POTATO-OS"
+          test -d "$source_dir"
+          cp -a "$source_dir/." .
+          rm -f "$archive"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No source changes to commit."
+            exit 0
+          fi
+          git commit -m "Replace source archive with POTATO OS project files"
+          git push origin HEAD:main
