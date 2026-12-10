@@ -15,7 +15,7 @@ Download `POTATO-OS-v0.1.0-source.zip` from this repository, extract it, then ru
 - Allowlisted app launcher for Chrome, Edge, Notepad, Calculator and File Explorer.
 - Folder-scoped file manager: browse a folder you choose, search, open items, create folders and text files.
 - Local notes and reminders/desktop notifications.
-- Windows installer and portable EXE build scripts, plus a GitHub Actions Windows build workflow.
+- Windows installer and portable EXE build scripts, plus a GitHub Actions Windows build workflow inside the source archive.
 
 ## Important limits
 
@@ -41,7 +41,7 @@ To build Windows installer and portable EXE:
 npm run dist:win
 ```
 
-Build outputs are written to `release/`. The repository's Actions workflow also builds Windows EXE artifacts on pushes to `main`.
+Build outputs are written to `release/`. To activate the included Actions workflow, extract the archive contents into the repository root and commit/push the project files (including `.github/workflows/windows-build.yml`).
 
 ## Security
 
