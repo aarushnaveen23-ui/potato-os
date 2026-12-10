@@ -1,7 +1,0 @@
-{
-  "name":"potato-os","version":"0.2.0","description":"Potato-style AI desktop shell for Windows",
-  "main":"src/main.cjs",
-  "scripts":{"start":"electron .","check":"node --check src/main.cjs && node --check src/preload.cjs && node --check src/renderer.js && node --check src/commands.js","test":"node --test","verify":"npm run check && npm test","dist:win":"electron-builder --win nsis portable --publish never"},
-  "devDependencies":{"electron":"^45.3.0","electron-builder":"^26.18.0"},
-  "build":{"appId":"app.potatokingdom.potatoos","productName":"POTATO OS","asar":true,"files":["src/**/*","package.json"],"directories":{"output":"release"},"win":{"target":["nsis","portable"],"artifactName":"POTATO-OS-${version}-${arch}.${ext}"},"nsis":{"oneClick":false,"allowToChangeInstallationDirectory":true,"createDesktopShortcut":true,"createStartMenuShortcut":true}}
-}

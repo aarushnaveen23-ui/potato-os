@@ -1,0 +1,318 @@
+from __future__ import annotations
+import logging
+from datetime import datetime,timezone
+from pathlib import Path
+from PySide6.QtCore import QThread,Signal,QTimer,QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QStackedWidget,QMessageBox,QInputDialog,QDialog,QPlainTextEdit,QSystemTrayIcon,QStyle
+from brain.assistant import AssistantBrain
+from brain.gemini_client import GeminiClient,GeminiError
+from core.config import AppConfig
+from core.paths import AppPaths
+from data.database import Database
+from data.repositories import ConversationRepository
+from data.settings_store import SettingsStore
+from hands.file_manager import FileManager
+from hands.pc_controller import PCController
+from hands.notifications import NotificationService
+from memory.conversation_memory import ConversationMemory
+from models.commands import ActionType,PCAction
+from models.command_parser import parse_command
+from perception.system_info import get_device_summary
+from safety.audit import AuditLog
+from safety.policy import SafetyPolicy
+from services.credential_store import CredentialStore
+from services.reminder_service import ReminderService
+from ui.panels import HomePanel,AssistantPanel,ControlsPanel,FileManagerPanel,SettingsPanel,RemindersPanel
+from voice.manager import VoiceManager
+
+class TaskThread(QThread):
+    completed=Signal(object)
+    failed=Signal(str)
+    def __init__(self,function):
+        super().__init__(); self.function=function
+    def run(self):
+        try: self.completed.emit(self.function())
+        except Exception as exc: self.failed.emit(str(exc))
+
+class MainWindow(QMainWindow):
+    def __init__(self,username:str,paths:AppPaths,database:Database,logger:logging.Logger):
+        super().__init__()
+        self.username=username; self.paths=paths; self.db=database; self.logger=logger
+        self.config=AppConfig.from_environment(); self.settings=SettingsStore(database)
+        self.credentials=CredentialStore(); self.audit=AuditLog(database)
+        self.policy=SafetyPolicy(); self.pc=PCController(self.policy)
+        self.file_manager=FileManager(self.config.max_file_bytes)
+        self.repository=ConversationRepository(database,username)
+        self.memory=ConversationMemory(self.repository)
+        self.reminder_service=ReminderService(database,username)
+        self.voice=VoiceManager(); self.voice_active=False; self.workers=set()
+        self.setWindowTitle("POTATO OS"); self.resize(1240,790); self.setMinimumSize(980,640)
+        self.setWindowIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon))
+        central=QWidget(); self.setCentralWidget(central)
+        outer=QVBoxLayout(central); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
+        top=QWidget(); top.setObjectName("TopBar"); top_layout=QHBoxLayout(top); top_layout.setContentsMargins(18,8,18,8)
+        brand=QLabel("🥔  POTATO OS"); brand.setStyleSheet("font-size:16px;font-weight:800")
+        top_layout.addWidget(brand); top_layout.addStretch()
+        self.connection_status=QLabel("Gemini only · checking key"); self.connection_status.setObjectName("Muted")
+        top_layout.addWidget(self.connection_status); top_layout.addSpacing(16); top_layout.addWidget(QLabel("👤 "+username))
+        outer.addWidget(top)
+        self.stack=QStackedWidget(); outer.addWidget(self.stack,1)
+        self.home=HomePanel(username); self.assistant=AssistantPanel(); self.controls=ControlsPanel()
+        self.files=FileManagerPanel(); self.settings_panel=SettingsPanel(); self.reminders=RemindersPanel()
+        self.pages={"home":self.home,"assistant":self.assistant,"controls":self.controls,
+                    "files":self.files,"settings":self.settings_panel,"reminders":self.reminders}
+        for panel in self.pages.values(): self.stack.addWidget(panel)
+        bottom=QWidget(); bottom.setObjectName("TaskBar"); bar=QHBoxLayout(bottom); bar.setContentsMargins(12,7,12,7)
+        for page,label in (("home","🥔 Home"),("assistant","✨ AI / Voice"),("files","📁 Files"),
+                           ("controls","🖥️ Controls"),("reminders","🔔 Reminders"),("settings","⚙️ Settings")):
+            button=QPushButton(label); button.clicked.connect(lambda checked=False,p=page:self.navigate(p)); bar.addWidget(button)
+        bar.addStretch(); self.clock=QLabel(""); bar.addWidget(self.clock); outer.addWidget(bottom)
+        self.home.navigate.connect(self.navigate)
+        self.assistant.send_message.connect(self.process_user_text)
+        self.assistant.voice_toggled.connect(self.toggle_voice)
+        self.controls.action_requested.connect(self.handle_control_button)
+        self.files.folder_selected.connect(self.select_workspace)
+        self.files.open_file.connect(self.open_file)
+        self.files.preview_selected.connect(self.preview_file)
+        self.files.analyze_file.connect(self.analyze_file)
+        self.settings_panel.save_key.connect(self.save_gemini_settings)
+        self.settings_panel.test_key.connect(self.test_gemini_settings)
+        self.reminders.create_reminder.connect(self.add_reminder)
+        self.voice.audio_ready.connect(self.handle_voice_audio)
+        self.voice.status.connect(self.assistant.set_voice_status)
+        self.voice.error.connect(self.on_voice_error)
+        self.settings_panel.model.setText(self.settings.model)
+        self.timer=QTimer(self); self.timer.timeout.connect(self.update_clock); self.timer.start(1000)
+        self.reminder_timer=QTimer(self); self.reminder_timer.timeout.connect(self.check_reminders); self.reminder_timer.start(15000)
+        self.tray=None
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray=QSystemTrayIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon),self)
+            self.tray.setToolTip("POTATO OS"); self.tray.show()
+        self.notifications=NotificationService(self.tray)
+        self.update_clock(); self.update_key_status(); self.reload_reminders(); self.navigate("home")
+
+    def update_clock(self):
+        now=datetime.now()
+        self.clock.setText(now.strftime("%a · %d %b · %I:%M:%S %p"))
+        self.home.clock.setText(now.strftime("%I:%M %p"))
+
+    def navigate(self,page):
+        panel=self.pages.get(page)
+        if panel is None: return
+        self.stack.setCurrentWidget(panel)
+        if page=="files": self.refresh_files()
+        if page=="settings": self.settings_panel.model.setText(self.settings.model)
+        if page=="reminders": self.reload_reminders()
+
+    def start_task(self,function,success,failure=None):
+        worker=TaskThread(function); self.workers.add(worker)
+        def done(value):
+            self.workers.discard(worker); success(value)
+        def failed(message):
+            self.workers.discard(worker); self.logger.warning("Background task failed: %s",message)
+            if failure: failure(message)
+            else: self.show_error(message)
+        worker.completed.connect(done); worker.failed.connect(failed); worker.finished.connect(worker.deleteLater)
+        worker.start(); return worker
+
+    def show_error(self,message):
+        QMessageBox.warning(self,"POTATO OS",str(message)[:1200])
+
+    def make_gemini_client(self,unsaved_key="",model=None):
+        key=str(unsaved_key).strip() or self.credentials.get_gemini_key(self.username)
+        if not key: raise GeminiError("No Gemini API key saved. Open Settings and add your key.")
+        return GeminiClient(key,model or self.settings.model,self.config.timeout)
+
+    def update_key_status(self):
+        try: has_key=bool(self.credentials.get_gemini_key(self.username))
+        except Exception: has_key=False
+        self.settings_panel.key_status.setText("Gemini key saved in Windows credential vault." if has_key else "Gemini API key not saved yet.")
+        self.connection_status.setText("Gemini key saved" if has_key else "Gemini only · add API key in Settings")
+
+    def save_gemini_settings(self,api_key,model):
+        try:
+            self.settings.set_model(model or self.config.model)
+            if api_key.strip(): self.credentials.save_gemini_key(self.username,api_key)
+            self.settings_panel.key.clear(); self.settings_panel.result.setText("Settings saved. The key was not written to this repository.")
+            self.settings_panel.result.setStyleSheet("color:#367447"); self.update_key_status()
+            self.audit.record(self.username,"settings.saved","Gemini settings updated")
+        except Exception as exc:
+            self.settings_panel.result.setText(str(exc)); self.settings_panel.result.setStyleSheet("color:#a4472e")
+
+    def test_gemini_settings(self,api_key,model):
+        self.settings_panel.result.setText("Testing Gemini connection...")
+        try:
+            self.settings.set_model(model or self.config.model)
+            client=self.make_gemini_client(api_key,model or self.config.model)
+            self.start_task(client.test_connection,lambda result:self._test_complete(result,api_key),
+                            lambda error:self.settings_panel.result.setText(error))
+        except Exception as exc: self.settings_panel.result.setText(str(exc))
+
+    def _test_complete(self,result,unsaved_key):
+        self.settings_panel.result.setText(str(result)+(" · Save the key to keep it." if unsaved_key.strip() else ""))
+        self.settings_panel.result.setStyleSheet("color:#367447")
+
+    def process_user_text(self,text,from_voice=False):
+        value=str(text or "").strip()
+        if not value: return
+        self.assistant.add_message("user",value); self.memory.remember("user",value)
+        action=parse_command(value)
+        if action: self.handle_action(action,from_voice); return
+        try:
+            brain=AssistantBrain(self.make_gemini_client())
+            history=self.memory.history_for_gemini(); device=get_device_summary()
+            self.assistant.set_voice_status("Gemini is thinking...")
+            self.start_task(lambda:brain.answer(history,device),
+                            lambda answer:self.on_gemini_answer(answer,from_voice),
+                            lambda error:self.on_gemini_error(error,from_voice))
+        except Exception as exc: self.on_gemini_error(str(exc),from_voice)
+
+    def on_gemini_answer(self,answer,from_voice):
+        self.memory.remember("model",answer); self.assistant.add_message("assistant",answer)
+        self.assistant.set_voice_status("Gemini reply received.")
+        if from_voice or self.voice_active: self.voice.say(answer)
+
+    def on_gemini_error(self,error,from_voice):
+        message="I could not answer: "+str(error)
+        self.memory.remember("model",message); self.assistant.add_message("assistant",message)
+        self.assistant.set_voice_status("Check Gemini Settings or your connection.")
+        if from_voice or self.voice_active: self.voice.say(message)
+
+    def handle_action(self,action,from_voice=False):
+        if action.action_type==ActionType.OPEN_FILES:
+            self.navigate("files"); reply="File Manager opened. Choose a folder to begin."
+            self.assistant.add_message("assistant",reply); self.memory.remember("model",reply)
+            if from_voice or self.voice_active: self.voice.say(reply)
+            return
+        description=action.description or action.action_type.value
+        answer=QMessageBox.question(self,"Confirm PC action",
+            f"Allow POTATO OS to perform this action?\n\n{description}",
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes:
+            reply="Okay, I did not run that action."
+            self.assistant.add_message("assistant",reply); self.memory.remember("model",reply)
+            self.audit.record(self.username,"pc.action.cancelled",description)
+            if from_voice or self.voice_active: self.voice.say(reply)
+            return
+        try:
+            result=self.pc.execute(action)
+            self.assistant.add_message("assistant",result); self.memory.remember("model",result)
+            self.audit.record(self.username,"pc.action",description)
+            if from_voice or self.voice_active: self.voice.say(result)
+        except Exception as exc: self.on_gemini_error(str(exc),from_voice)
+
+    def handle_control_button(self,name):
+        if name=="lock": action=PCAction(ActionType.LOCK_PC,description="Lock this Windows session")
+        elif name.startswith("app:"):
+            target=name.split(":",1)[1]; action=PCAction(ActionType.OPEN_APP,target, f"Open {target}")
+        elif name.startswith("setting:"):
+            target=name.split(":",1)[1]; action=PCAction(ActionType.OPEN_SETTINGS,target, f"Open {target} settings")
+        else: return
+        self.handle_action(action)
+
+    def toggle_voice(self,active):
+        self.voice_active=bool(active)
+        if active:
+            self.navigate("assistant"); self.assistant.set_voice_status("Starting microphone..."); self.voice.start()
+        else:
+            self.voice.stop(); self.assistant.set_voice_status("Voice chat stopped.")
+
+    def on_voice_error(self,message):
+        self.assistant.set_voice_status(message); self.assistant.set_voice_active(False)
+        self.voice_active=False; self.show_error(message)
+
+    def handle_voice_audio(self,audio):
+        try:
+            client=self.make_gemini_client()
+            self.start_task(lambda:client.transcribe_audio(audio),
+                            lambda transcript:self.on_voice_transcript(transcript),
+                            lambda error:self.on_gemini_error(error,True))
+        except Exception as exc: self.on_gemini_error(str(exc),True)
+
+    def on_voice_transcript(self,transcript):
+        text=str(transcript).strip()
+        if text:
+            self.assistant.set_voice_status("Heard: "+text[:100]); self.process_user_text(text,True)
+        else: self.assistant.set_voice_status("No clear speech detected. Try again.")
+
+    def select_workspace(self,folder):
+        try:
+            self.file_manager.choose_root(folder); self.files.current_path=str(self.file_manager.root)
+            self.refresh_files(); self.audit.record(self.username,"files.workspace",str(self.file_manager.root))
+        except Exception as exc: self.show_error(exc)
+
+    def refresh_files(self):
+        if not self.file_manager.root:
+            self.files.path_label.setText("Choose a folder to view files."); self.files.list.clear(); return
+        try:
+            current=self.file_manager.resolve(self.files.current_path or self.file_manager.root)
+            self.files.set_entries(current,self.file_manager.list_entries(current))
+        except Exception as exc: self.show_error(exc)
+
+    def open_file(self,path):
+        try:
+            target=self.file_manager.resolve(path)
+            if target.is_dir():
+                self.files.current_path=str(target); self.refresh_files(); return
+            if not target.is_file(): raise FileNotFoundError("That item is not a file.")
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+            self.audit.record(self.username,"files.open",target.name)
+        except Exception as exc: self.show_error(exc)
+
+    def create_folder(self,name):
+        try: self.file_manager.create_folder(name,self.files.current_path); self.refresh_files()
+        except Exception as exc: self.show_error(exc)
+
+    def create_text_file(self,name):
+        try: self.file_manager.create_text_file(name,"",self.files.current_path); self.refresh_files()
+        except Exception as exc: self.show_error(exc)
+
+    def preview_file(self,path):
+        try:
+            content=self.file_manager.read_text(path); dialog=QDialog(self); dialog.setWindowTitle(Path(path).name); dialog.resize(780,560)
+            layout=QVBoxLayout(dialog); preview=QPlainTextEdit(); preview.setReadOnly(True); preview.setPlainText(content)
+            layout.addWidget(preview); close=QPushButton("Close"); close.clicked.connect(dialog.accept); layout.addWidget(close); dialog.exec()
+        except Exception as exc: self.show_error(exc)
+
+    def analyze_file(self,path):
+        try:
+            filename=Path(path).name; content=self.file_manager.read_text(path)
+            question,ok=QInputDialog.getText(self,"Ask Gemini about file","What should Gemini explain?")
+            if not ok: return
+            brain=AssistantBrain(self.make_gemini_client()); self.navigate("assistant")
+            self.assistant.add_message("user",f"Please analyze {filename}: {question}")
+            self.start_task(lambda:brain.explain_file(filename,content,question or "Summarize this file."),
+                            lambda answer:self.on_gemini_answer(answer,False),
+                            lambda error:self.on_gemini_error(error,False))
+        except Exception as exc: self.show_error(exc)
+
+    def add_reminder(self,text,due_at):
+        try:
+            due=datetime.fromisoformat(due_at)
+            if due.tzinfo is None: due=due.astimezone()
+            due=due.astimezone(timezone.utc)
+            if due<=datetime.now(timezone.utc): raise ValueError("Choose a time in the future.")
+            self.reminder_service.add(text,due.isoformat())
+            self.reload_reminders(); self.audit.record(self.username,"reminder.added",str(text)[:120])
+        except Exception as exc: self.show_error(exc)
+
+    def reload_reminders(self):
+        try: self.reminders.set_reminders(self.reminder_service.pending())
+        except Exception as exc: self.logger.warning("Could not load reminders: %s",exc)
+
+    def check_reminders(self):
+        try:
+            for reminder in self.reminder_service.due():
+                text=str(reminder["text"])
+                self.notifications.show("POTATO reminder",text)
+                self.audit.record(self.username,"reminder.fired",text)
+            self.reload_reminders()
+        except Exception:
+            self.logger.exception("Reminder check failed")
+
+    def closeEvent(self,event):
+        try: self.voice.stop()
+        except Exception: self.logger.exception("Voice shutdown failed")
+        if self.tray: self.tray.hide()
+        super().closeEvent(event)

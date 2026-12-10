@@ -1,7 +1,29 @@
-node_modules/
-release/
+# Python runtime and environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+env/
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Build output and logs
+build/
 dist/
 *.log
-.env
-*.key
-.DS_Store
+*.spec.bak
+
+# POTATO local data and credentials must never be committed
+*.sqlite
+*.sqlite3
+data/*.db
