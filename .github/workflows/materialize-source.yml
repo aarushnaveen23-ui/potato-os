@@ -47,3 +47,5 @@ jobs:
           fi
           git commit -m "Replace source archive with POTATO OS project files"
           git push origin HEAD:main
+
+# Run source expansion after staging verified archive chunks.
