@@ -13,3 +13,17 @@ class ConversationRepository:
         self.db.save_message(self.ensure(content[:80]),role,content[:20_000],datetime.now(timezone.utc).isoformat())
     def history(self,limit=16):
         return self.db.recent_messages(self.active_id,limit) if self.active_id else []
+    def list_for_user(self,limit=50):
+        return self.db.list_conversations(self.username,limit)
+    def switch(self,conversation_id):
+        cid=int(conversation_id)
+        row=self.db.fetch_one("SELECT id FROM conversations WHERE id=? AND username=?",(cid,self.username))
+        if not row: raise ValueError("That chat does not belong to this local account.")
+        self.active_id=cid
+        return self.db.get_conversation_messages(cid,self.username)
+    def add_to(self,conversation_id,role,content):
+        if role not in {"user","model"}: raise ValueError("Unsupported role")
+        cid=int(conversation_id)
+        row=self.db.fetch_one("SELECT id FROM conversations WHERE id=? AND username=?",(cid,self.username))
+        if not row: raise ValueError("That chat does not belong to this local account.")
+        self.db.save_message(cid,role,str(content)[:20_000],datetime.now(timezone.utc).isoformat())

@@ -6,10 +6,12 @@ class VoiceManager(QObject):
     audio_ready=Signal(bytes)
     status=Signal(str)
     error=Signal(str)
+    speech_finished=Signal()
     def __init__(self):
         super().__init__()
         self.listener=None
         self.speech=SpeechEngine()
+        self.speech.finished.connect(self.speech_finished.emit)
     def start(self):
         if self.listener and self.listener.isRunning(): return
         self.listener=VoiceListener()
@@ -17,8 +19,13 @@ class VoiceManager(QObject):
         self.listener.status.connect(self.status.emit)
         self.listener.failed.connect(self.error.emit)
         self.listener.start()
+    def pause_capture(self):
+        listener=self.listener
+        self.listener=None
+        if listener:
+            listener.stop()
     def stop(self):
-        if self.listener:
-            self.listener.stop(); self.listener=None
+        self.pause_capture()
         self.speech.stop()
-    def say(self,text): self.speech.speak(text)
+    def say(self,text):
+        self.speech.speak(text)

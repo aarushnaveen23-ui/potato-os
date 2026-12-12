@@ -49,7 +49,7 @@ class GeminiClient:
             if text.strip(): contents.append({"role":role,"parts":[{"text":text}]})
         if not contents: raise GeminiError("There is no message to send.")
         data=self.post({"systemInstruction":{"parts":[{"text":system_instruction[:12_000]}]},"contents":contents,
-                        "generationConfig":{"temperature":0.65,"maxOutputTokens":1400}})
+                        "generationConfig":{"temperature":0.65,"maxOutputTokens":4096}})
         return self.extract_text(data)
 
     def transcribe_audio(self,wav_bytes):

@@ -23,7 +23,8 @@ from safety.audit import AuditLog
 from safety.policy import SafetyPolicy
 from services.credential_store import CredentialStore
 from services.reminder_service import ReminderService
-from ui.panels import HomePanel,AssistantPanel,ControlsPanel,FileManagerPanel,SettingsPanel,RemindersPanel
+from ui.panels import HomePanel,ControlsPanel,FileManagerPanel,SettingsPanel,RemindersPanel
+from ui.chat_panel import AssistantPanel
 from voice.manager import VoiceManager
 
 class TaskThread(QThread):
@@ -70,6 +71,8 @@ class MainWindow(QMainWindow):
         bar.addStretch(); self.clock=QLabel(""); bar.addWidget(self.clock); outer.addWidget(bottom)
         self.home.navigate.connect(self.navigate)
         self.assistant.send_message.connect(self.process_user_text)
+        self.assistant.new_chat_requested.connect(self.new_chat)
+        self.assistant.conversation_selected.connect(self.open_conversation)
         self.assistant.voice_toggled.connect(self.toggle_voice)
         self.controls.action_requested.connect(self.handle_control_button)
         self.files.folder_selected.connect(self.select_workspace)
@@ -81,6 +84,7 @@ class MainWindow(QMainWindow):
         self.reminders.create_reminder.connect(self.add_reminder)
         self.voice.audio_ready.connect(self.handle_voice_audio)
         self.voice.status.connect(self.assistant.set_voice_status)
+        self.voice.speech_finished.connect(self.on_voice_speech_finished)
         self.voice.error.connect(self.on_voice_error)
         self.settings_panel.model.setText(self.settings.model)
         self.timer=QTimer(self); self.timer.timeout.connect(self.update_clock); self.timer.start(1000)
@@ -90,7 +94,36 @@ class MainWindow(QMainWindow):
             self.tray=QSystemTrayIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon),self)
             self.tray.setToolTip("POTATO OS"); self.tray.show()
         self.notifications=NotificationService(self.tray)
-        self.update_clock(); self.update_key_status(); self.reload_reminders(); self.navigate("home")
+        self.update_clock(); self.update_key_status(); self.reload_reminders()
+        self.refresh_conversations()
+        recent=self.repository.list_for_user(1)
+        if recent:
+            try:
+                messages=self.repository.switch(int(recent[0]["id"]))
+                self.assistant.load_messages(messages)
+                self.refresh_conversations(self.repository.active_id)
+            except Exception:
+                self.logger.exception("Could not restore the latest conversation")
+        self.navigate("home")
+
+    def refresh_conversations(self, selected_id=None):
+        current=self.repository.active_id if selected_id is None else selected_id
+        self.assistant.set_conversations(self.repository.list_for_user(),current)
+
+    def new_chat(self):
+        self.repository.active_id=None
+        self.assistant.clear_messages()
+        self.refresh_conversations(None)
+        self.navigate("assistant")
+
+    def open_conversation(self,conversation_id):
+        try:
+            messages=self.repository.switch(int(conversation_id))
+            self.assistant.load_messages(messages)
+            self.refresh_conversations(self.repository.active_id)
+            self.navigate("assistant")
+        except Exception as exc:
+            self.show_error(f"Could not open this conversation: {exc}")
 
     def update_clock(self):
         now=datetime.now()
@@ -156,7 +189,11 @@ class MainWindow(QMainWindow):
     def process_user_text(self,text,from_voice=False):
         value=str(text or "").strip()
         if not value: return
+        previous_id=self.repository.active_id
         self.assistant.add_message("user",value); self.memory.remember("user",value)
+        conversation_id=self.repository.active_id
+        if previous_id!=conversation_id:
+            self.refresh_conversations(conversation_id)
         action=parse_command(value)
         if action: self.handle_action(action,from_voice); return
         try:
@@ -164,20 +201,40 @@ class MainWindow(QMainWindow):
             history=self.memory.history_for_gemini(); device=get_device_summary()
             self.assistant.set_voice_status("Gemini is thinking...")
             self.start_task(lambda:brain.answer(history,device),
-                            lambda answer:self.on_gemini_answer(answer,from_voice),
-                            lambda error:self.on_gemini_error(error,from_voice))
-        except Exception as exc: self.on_gemini_error(str(exc),from_voice)
+                            lambda answer:self.on_gemini_answer(answer,from_voice,conversation_id),
+                            lambda error:self.on_gemini_error(error,from_voice,conversation_id))
+        except Exception as exc: self.on_gemini_error(str(exc),from_voice,conversation_id)
 
-    def on_gemini_answer(self,answer,from_voice):
-        self.memory.remember("model",answer); self.assistant.add_message("assistant",answer)
+    def on_gemini_answer(self,answer,from_voice,conversation_id=None):
+        content=str(answer)
+        cid=conversation_id if conversation_id is not None else self.repository.active_id
+        if cid is not None:
+            self.repository.add_to(cid,"model",content)
+        else:
+            self.memory.remember("model",content)
+        if cid==self.repository.active_id:
+            self.assistant.add_message("assistant",content)
+            self.refresh_conversations(cid)
         self.assistant.set_voice_status("Gemini reply received.")
-        if from_voice or self.voice_active: self.voice.say(answer)
+        if from_voice or self.voice_active: self.voice.say(content)
 
-    def on_gemini_error(self,error,from_voice):
+    def on_gemini_error(self,error,from_voice,conversation_id=None):
         message="I could not answer: "+str(error)
-        self.memory.remember("model",message); self.assistant.add_message("assistant",message)
+        cid=conversation_id if conversation_id is not None else self.repository.active_id
+        if cid is not None:
+            self.repository.add_to(cid,"model",message)
+        else:
+            self.memory.remember("model",message)
+        if cid==self.repository.active_id:
+            self.assistant.add_message("assistant",message)
+            self.refresh_conversations(cid)
         self.assistant.set_voice_status("Check Gemini Settings or your connection.")
         if from_voice or self.voice_active: self.voice.say(message)
+
+    def on_voice_speech_finished(self):
+        if self.voice_active:
+            self.assistant.set_voice_status("Listening. Speak naturally, then pause.")
+            self.voice.start()
 
     def handle_action(self,action,from_voice=False):
         if action.action_type==ActionType.OPEN_FILES:
@@ -223,6 +280,9 @@ class MainWindow(QMainWindow):
         self.voice_active=False; self.show_error(message)
 
     def handle_voice_audio(self,audio):
+        if self.voice_active:
+            self.voice.pause_capture()
+        self.assistant.set_voice_status("Processing your speech...")
         try:
             client=self.make_gemini_client()
             self.start_task(lambda:client.transcribe_audio(audio),
@@ -233,8 +293,11 @@ class MainWindow(QMainWindow):
     def on_voice_transcript(self,transcript):
         text=str(transcript).strip()
         if text:
-            self.assistant.set_voice_status("Heard: "+text[:100]); self.process_user_text(text,True)
-        else: self.assistant.set_voice_status("No clear speech detected. Try again.")
+            self.assistant.set_voice_status("Heard: "+text[:100])
+            self.process_user_text(text,True)
+        else:
+            self.assistant.set_voice_status("I didn't catch that. Listening again...")
+            if self.voice_active: self.voice.start()
 
     def select_workspace(self,folder):
         try:
@@ -281,10 +344,15 @@ class MainWindow(QMainWindow):
             question,ok=QInputDialog.getText(self,"Ask Gemini about file","What should Gemini explain?")
             if not ok: return
             brain=AssistantBrain(self.make_gemini_client()); self.navigate("assistant")
-            self.assistant.add_message("user",f"Please analyze {filename}: {question}")
+            prompt=f"Please analyze {filename}: {question}"
+            previous_id=self.repository.active_id
+            self.assistant.add_message("user",prompt)
+            self.memory.remember("user",prompt)
+            conversation_id=self.repository.active_id
+            if previous_id!=conversation_id: self.refresh_conversations(conversation_id)
             self.start_task(lambda:brain.explain_file(filename,content,question or "Summarize this file."),
-                            lambda answer:self.on_gemini_answer(answer,False),
-                            lambda error:self.on_gemini_error(error,False))
+                            lambda answer:self.on_gemini_answer(answer,False,conversation_id),
+                            lambda error:self.on_gemini_error(error,False,conversation_id))
         except Exception as exc: self.show_error(exc)
 
     def add_reminder(self,text,due_at):
