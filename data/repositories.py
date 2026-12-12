@@ -20,7 +20,11 @@ class ConversationRepository:
         row=self.db.fetch_one("SELECT id FROM conversations WHERE id=? AND username=?",(cid,self.username))
         if not row: raise ValueError("That chat does not belong to this local account.")
         self.active_id=cid
+        self.db.execute("UPDATE conversations SET last_opened_at=? WHERE id=? AND username=?",
+                        (datetime.now(timezone.utc).isoformat(),cid,self.username))
         return self.db.get_conversation_messages(cid,self.username)
+    def pin(self,conversation_id,pinned=True):
+        self.db.set_conversation_pinned(conversation_id,self.username,pinned)
     def add_to(self,conversation_id,role,content):
         if role not in {"user","model"}: raise ValueError("Unsupported role")
         cid=int(conversation_id)

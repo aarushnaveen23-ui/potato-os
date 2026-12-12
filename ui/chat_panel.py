@@ -76,6 +76,9 @@ class AssistantPanel(QWidget):
     voice_toggled=Signal(bool)
     new_chat_requested=Signal()
     conversation_selected=Signal(int)
+    pin_requested=Signal(int,bool)
+    open_library_requested=Signal()
+    open_projects_requested=Signal()
 
     def __init__(self):
         super().__init__()
@@ -98,6 +101,14 @@ class AssistantPanel(QWidget):
         self.new_chat_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_chat_button.clicked.connect(self.new_chat_requested.emit)
         side.addWidget(self.new_chat_button)
+        shortcuts=QHBoxLayout()
+        self.library_button=QPushButton("📚 Library")
+        self.library_button.clicked.connect(self.open_library_requested.emit)
+        self.projects_button=QPushButton("🧰 Projects")
+        self.projects_button.clicked.connect(self.open_projects_requested.emit)
+        shortcuts.addWidget(self.library_button)
+        shortcuts.addWidget(self.projects_button)
+        side.addLayout(shortcuts)
 
         self.search=QLineEdit()
         self.search.setObjectName("ChatSearch")
@@ -105,13 +116,15 @@ class AssistantPanel(QWidget):
         self.search.textChanged.connect(self.filter_history)
         side.addWidget(self.search)
 
-        chats_label=QLabel("YOUR CHATS")
+        chats_label=QLabel("PINNED & RECENT")
         chats_label.setObjectName("HistoryCaption")
         side.addWidget(chats_label)
         self.history=QListWidget()
         self.history.setObjectName("ChatHistory")
         self.history.setSpacing(3)
         self.history.itemClicked.connect(self._history_clicked)
+        self.history.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.history.customContextMenuRequested.connect(self._history_menu)
         side.addWidget(self.history,1)
 
         side_note=QLabel("Chats are saved on this PC.")
@@ -307,8 +320,10 @@ class AssistantPanel(QWidget):
         selected=None
         for conversation in items:
             title=str(conversation.get("title") or "New chat").strip()[:90]
-            item=QListWidgetItem(title)
+            pinned=bool(conversation.get("is_pinned",0))
+            item=QListWidgetItem(("📌  " if pinned else "")+title)
             item.setData(Qt.ItemDataRole.UserRole,int(conversation["id"]))
+            item.setData(Qt.ItemDataRole.UserRole+1,pinned)
             item.setToolTip(str(conversation.get("created_at","")))
             self.history.addItem(item)
             if current_id is not None and int(conversation["id"])==int(current_id):
@@ -328,6 +343,17 @@ class AssistantPanel(QWidget):
         value=item.data(Qt.ItemDataRole.UserRole)
         if value is not None:
             self.conversation_selected.emit(int(value))
+
+    def _history_menu(self,point):
+        item=self.history.itemAt(point)
+        if item is None: return
+        from PySide6.QtWidgets import QMenu
+        conversation_id=item.data(Qt.ItemDataRole.UserRole)
+        pinned=bool(item.data(Qt.ItemDataRole.UserRole+1))
+        menu=QMenu(self)
+        action=menu.addAction("Unpin chat" if pinned else "Pin chat")
+        if menu.exec(self.history.mapToGlobal(point))==action:
+            self.pin_requested.emit(int(conversation_id),not pinned)
 
     def filter_history(self,value):
         needle=str(value or "").casefold().strip()

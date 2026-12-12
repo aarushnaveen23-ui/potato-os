@@ -231,6 +231,9 @@ class MainWindow(QMainWindow):
         self.assistant.set_voice_status("Check Gemini Settings or your connection.")
         if from_voice or self.voice_active: self.voice.say(message)
 
+    def on_gemini_error(self,error,from_voice=False,conversation_id=None):
+        self.on_brain_error("Gemini voice transcription failed: "+str(error),from_voice,conversation_id)
+
     def on_voice_speech_finished(self):
         if self.voice_active:
             self.assistant.set_voice_status("Listening. Speak naturally, then pause.")
