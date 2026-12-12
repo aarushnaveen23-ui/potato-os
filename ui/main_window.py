@@ -1,5 +1,6 @@
 from __future__ import annotations
 import logging
+import re
 from datetime import datetime,timezone
 from pathlib import Path
 from PySide6.QtCore import QThread,Signal,QTimer,QUrl
@@ -228,7 +229,46 @@ class MainWindow(QMainWindow):
         if previous_id!=conversation_id:
             self.refresh_conversations(conversation_id)
         action=parse_command(value)
-        if action: self.handle_action(action,from_voice); return
+        if action:
+            self.handle_action(action,from_voice)
+            return
+        library_match=re.fullmatch(r"(?:search|find)\\s+(?:my\\s+)?(?:private\\s+)?(?:library|files?)\\s+(?:for\\s+)?(.+)",value,re.IGNORECASE)
+        if library_match:
+            query=library_match.group(1).strip()
+            self.navigate("library")
+            self.library.search.setText(query)
+            self.search_library(query)
+            self.on_brain_answer(f"Searching your approved Private Library folders for: {query}",from_voice,conversation_id)
+            return
+        project_match=re.fullmatch(r"open\\s+(?:my\\s+)?project\\s+(.+)",value,re.IGNORECASE)
+        if project_match:
+            requested=project_match.group(1).strip().casefold()
+            matches=[p for p in self.project_service.list_projects() if p["name"].casefold()==requested]
+            if len(matches)==1:
+                self.open_project(matches[0]["id"])
+                self.on_brain_answer(f"Opened project: {matches[0]['name']}",from_voice,conversation_id)
+            else:
+                self.navigate("projects")
+                reply=("I could not find an exact project name. Your local projects are shown in the Projects panel."
+                       if not matches else "More than one project matched. Please select one in the Projects panel.")
+                self.on_brain_answer(reply,from_voice,conversation_id)
+            return
+        file_match=re.fullmatch(r"open\\s+(?:my\\s+)?(?:private\\s+)?file\\s+(.+)",value,re.IGNORECASE)
+        if file_match:
+            requested=file_match.group(1).strip().casefold()
+            matches=[item for item in self.library_service.search(requested,limit=50)
+                     if item["display_name"].casefold()==requested]
+            if len(matches)==1:
+                self.open_library_item(matches[0]["id"])
+                reply=f"Found {matches[0]['display_name']} in your approved Library. Confirm the open dialog to launch it."
+            else:
+                self.navigate("library")
+                self.library.search.setText(requested)
+                self.search_library(requested)
+                reply=("I couldn't find an exact file name in your Private Library. Choose a matching result in the Library panel."
+                       if not matches else "Several files have that name. Choose the correct one in the Library panel.")
+            self.on_brain_answer(reply,from_voice,conversation_id)
+            return
         try:
             brain=self.make_local_brain()
             history=self.memory.history_for_gemini(); device=get_device_summary()
