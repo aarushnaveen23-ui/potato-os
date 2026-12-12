@@ -1,16 +1,16 @@
-# Potato AI source
+# Potato AI
 
-This directory contains the converted **Potato AI** project package.
+This folder is the destination for the converted Potato AI application source.
 
-## Source package
+## Import the source archive
 
-- `Potato-AI-source.zip` — complete application source archive, including the frontend, Python backend, setup scripts, tests, documentation, configuration, and training/evaluation utilities.
+The complete source archive is currently provided separately as `potato-ai-import.zip` in the ChatGPT conversation. The GitHub connection used here could commit text files but could not transfer the local ZIP as a binary file.
 
-## Use
+1. Download `potato-ai-import.zip` from the conversation.
+2. Copy it into this folder and rename it to `Potato-AI-source.zip`.
+3. Run `IMPORT_SOURCE.bat`.
+4. The script extracts the application files into this folder, then commits and pushes them to `main`.
 
-1. Download `Potato-AI-source.zip` from this directory.
-2. Extract it.
-3. Open the extracted `potato-ai` folder.
-4. Follow `README.md` and use `Setup.bat` on Windows.
+Requirements: Git for Windows installed, the repository cloned locally, and GitHub authentication already configured for `git push`.
 
-The existing Potato OS project at the repository root is kept separate and unchanged.
+The existing project at the repository root is kept separate. The broken partial ZIP previously created in this folder has been removed; this README does not claim that the full application source is already in GitHub.
