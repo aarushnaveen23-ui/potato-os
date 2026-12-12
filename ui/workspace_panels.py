@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 class LocalSettingsPanel(QWidget):
     save_key = Signal(str, str, str)
     test_key = Signal(str, str)
+    test_local = Signal()
 
     def __init__(self):
         super().__init__()
@@ -37,7 +38,10 @@ class LocalSettingsPanel(QWidget):
         save.clicked.connect(lambda: self.save_key.emit(self.key.text(), self.model.text(), self.local_model.text()))
         test = QPushButton("Test Gemini voice connection")
         test.clicked.connect(lambda: self.test_key.emit(self.key.text(), self.model.text()))
+        local_test = QPushButton("Test local brain")
+        local_test.clicked.connect(self.test_local.emit)
         row.addWidget(save)
+        row.addWidget(local_test)
         row.addWidget(test)
         root.addLayout(row)
         self.key_status = QLabel("Local inference has no cloud daily quota, but speed/context depend on your PC and model.")

@@ -93,6 +93,7 @@ class MainWindow(QMainWindow):
         self.files.analyze_file.connect(self.analyze_file)
         self.settings_panel.save_key.connect(self.save_gemini_settings)
         self.settings_panel.test_key.connect(self.test_gemini_settings)
+        self.settings_panel.test_local.connect(self.test_local_brain)
         self.reminders.create_reminder.connect(self.add_reminder)
         self.library.index_folder_requested.connect(self.index_library_folder)
         self.library.search_requested.connect(self.search_library)
@@ -203,6 +204,21 @@ class MainWindow(QMainWindow):
             self.audit.record(self.username,"settings.saved","Gemini settings updated")
         except Exception as exc:
             self.settings_panel.result.setText(str(exc)); self.settings_panel.result.setStyleSheet("color:#a4472e")
+
+    def test_local_brain(self):
+        self.settings_panel.result.setText("Testing local Ollama model...")
+        try:
+            model=self.settings_panel.local_model.text().strip()
+            client=OllamaClient(model,timeout=self.config.timeout)
+            self.start_task(client.test_connection,
+                            lambda result:self._local_brain_test_complete(result),
+                            lambda error:self.settings_panel.result.setText(error))
+        except Exception as exc:
+            self.settings_panel.result.setText(str(exc))
+
+    def _local_brain_test_complete(self,result):
+        self.settings_panel.result.setText(str(result)+" · Save AI settings to keep this model.")
+        self.settings_panel.result.setStyleSheet("color:#367447")
 
     def test_gemini_settings(self,api_key,model):
         self.settings_panel.result.setText("Testing Gemini connection...")
@@ -494,7 +510,16 @@ class MainWindow(QMainWindow):
             self.files.root_path=str(self.file_manager.root)
             self.navigate("files")
             self.audit.record(self.username,"project.open",project["name"])
+            self.start_task(
+                lambda:self.library_service.index_folder(project["path"]),
+                lambda result:self._project_indexed(result),
+                lambda error:self.logger.warning("Project Library index failed: %s",error)
+            )
         except Exception as exc: self.show_error(exc)
+
+    def _project_indexed(self,result):
+        self.library.status.setText(f"Project added to local coding context: {result['indexed']} files")
+        self.refresh_library()
 
     def add_reminder(self,text,due_at):
         try:

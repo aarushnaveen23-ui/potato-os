@@ -131,7 +131,7 @@ class FileManagerPanel(QWidget):
         bottom=QHBoxLayout()
         preview=QPushButton("Preview selected"); preview.clicked.connect(self.preview_file)
         open_button=QPushButton("Open selected"); open_button.clicked.connect(self.open_selected)
-        ask=QPushButton("Ask Gemini about file"); ask.setObjectName("Primary"); ask.clicked.connect(self.ask_about_file)
+        ask=QPushButton("Ask POTATO about file"); ask.setObjectName("Primary"); ask.clicked.connect(self.ask_about_file)
         bottom.addWidget(preview); bottom.addWidget(open_button); bottom.addWidget(ask); layout.addLayout(bottom)
     def choose_folder(self):
         folder=QFileDialog.getExistingDirectory(self,"Choose a workspace folder")
