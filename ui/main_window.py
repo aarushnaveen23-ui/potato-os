@@ -7,6 +7,9 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QStackedWidget,QMessageBox,QInputDialog,QDialog,QPlainTextEdit,QSystemTrayIcon,QStyle
 from brain.assistant import AssistantBrain
 from brain.gemini_client import GeminiClient,GeminiError
+from brain.ollama_client import OllamaClient
+from services.local_workspace import LibraryService,ProjectService
+from ui.workspace_panels import LocalSettingsPanel as SettingsPanel,LibraryPanel,ProjectsPanel
 from core.config import AppConfig
 from core.paths import AppPaths
 from data.database import Database
@@ -46,6 +49,8 @@ class MainWindow(QMainWindow):
         self.file_manager=FileManager(self.config.max_file_bytes)
         self.repository=ConversationRepository(database,username)
         self.memory=ConversationMemory(self.repository)
+        self.library_service=LibraryService(database,username)
+        self.project_service=ProjectService(database,username)
         self.reminder_service=ReminderService(database,username)
         self.voice=VoiceManager(); self.voice_active=False; self.workers=set()
         self.setWindowTitle("POTATO OS"); self.resize(1240,790); self.setMinimumSize(980,640)
@@ -55,17 +60,20 @@ class MainWindow(QMainWindow):
         top=QWidget(); top.setObjectName("TopBar"); top_layout=QHBoxLayout(top); top_layout.setContentsMargins(18,8,18,8)
         brand=QLabel("🥔  POTATO OS"); brand.setStyleSheet("font-size:16px;font-weight:800")
         top_layout.addWidget(brand); top_layout.addStretch()
-        self.connection_status=QLabel("Gemini only · checking key"); self.connection_status.setObjectName("Muted")
+        self.connection_status=QLabel("Local brain · Ollama"); self.connection_status.setObjectName("Muted")
         top_layout.addWidget(self.connection_status); top_layout.addSpacing(16); top_layout.addWidget(QLabel("👤 "+username))
         outer.addWidget(top)
         self.stack=QStackedWidget(); outer.addWidget(self.stack,1)
         self.home=HomePanel(username); self.assistant=AssistantPanel(); self.controls=ControlsPanel()
         self.files=FileManagerPanel(); self.settings_panel=SettingsPanel(); self.reminders=RemindersPanel()
+        self.library=LibraryPanel(); self.projects=ProjectsPanel()
         self.pages={"home":self.home,"assistant":self.assistant,"controls":self.controls,
-                    "files":self.files,"settings":self.settings_panel,"reminders":self.reminders}
+                    "files":self.files,"library":self.library,"projects":self.projects,
+                    "settings":self.settings_panel,"reminders":self.reminders}
         for panel in self.pages.values(): self.stack.addWidget(panel)
         bottom=QWidget(); bottom.setObjectName("TaskBar"); bar=QHBoxLayout(bottom); bar.setContentsMargins(12,7,12,7)
         for page,label in (("home","🥔 Home"),("assistant","✨ AI / Voice"),("files","📁 Files"),
+                           ("library","📚 Library"),("projects","🧰 Projects"),
                            ("controls","🖥️ Controls"),("reminders","🔔 Reminders"),("settings","⚙️ Settings")):
             button=QPushButton(label); button.clicked.connect(lambda checked=False,p=page:self.navigate(p)); bar.addWidget(button)
         bar.addStretch(); self.clock=QLabel(""); bar.addWidget(self.clock); outer.addWidget(bottom)
@@ -73,6 +81,9 @@ class MainWindow(QMainWindow):
         self.assistant.send_message.connect(self.process_user_text)
         self.assistant.new_chat_requested.connect(self.new_chat)
         self.assistant.conversation_selected.connect(self.open_conversation)
+        self.assistant.pin_requested.connect(self.pin_conversation)
+        self.assistant.open_library_requested.connect(lambda:self.navigate("library"))
+        self.assistant.open_projects_requested.connect(lambda:self.navigate("projects"))
         self.assistant.voice_toggled.connect(self.toggle_voice)
         self.controls.action_requested.connect(self.handle_control_button)
         self.files.folder_selected.connect(self.select_workspace)
@@ -82,11 +93,17 @@ class MainWindow(QMainWindow):
         self.settings_panel.save_key.connect(self.save_gemini_settings)
         self.settings_panel.test_key.connect(self.test_gemini_settings)
         self.reminders.create_reminder.connect(self.add_reminder)
+        self.library.index_folder_requested.connect(self.index_library_folder)
+        self.library.search_requested.connect(self.search_library)
+        self.library.open_item_requested.connect(self.open_library_item)
+        self.projects.create_project_requested.connect(self.create_project)
+        self.projects.open_project_requested.connect(self.open_project)
         self.voice.audio_ready.connect(self.handle_voice_audio)
         self.voice.status.connect(self.assistant.set_voice_status)
         self.voice.speech_finished.connect(self.on_voice_speech_finished)
         self.voice.error.connect(self.on_voice_error)
         self.settings_panel.model.setText(self.settings.model)
+        self.settings_panel.local_model.setText(self.settings.local_model)
         self.timer=QTimer(self); self.timer.timeout.connect(self.update_clock); self.timer.start(1000)
         self.reminder_timer=QTimer(self); self.reminder_timer.timeout.connect(self.check_reminders); self.reminder_timer.start(15000)
         self.tray=None
@@ -105,6 +122,12 @@ class MainWindow(QMainWindow):
             except Exception:
                 self.logger.exception("Could not restore the latest conversation")
         self.navigate("home")
+
+    def pin_conversation(self,conversation_id,pinned):
+        try:
+            self.repository.pin(conversation_id,pinned)
+            self.refresh_conversations(conversation_id)
+        except Exception as exc: self.show_error(exc)
 
     def refresh_conversations(self, selected_id=None):
         current=self.repository.active_id if selected_id is None else selected_id
@@ -135,7 +158,11 @@ class MainWindow(QMainWindow):
         if panel is None: return
         self.stack.setCurrentWidget(panel)
         if page=="files": self.refresh_files()
-        if page=="settings": self.settings_panel.model.setText(self.settings.model)
+        if page=="library": self.refresh_library()
+        if page=="projects": self.refresh_projects()
+        if page=="settings":
+            self.settings_panel.model.setText(self.settings.model)
+            self.settings_panel.local_model.setText(self.settings.local_model)
         if page=="reminders": self.reload_reminders()
 
     def start_task(self,function,success,failure=None):
@@ -161,13 +188,16 @@ class MainWindow(QMainWindow):
         try: has_key=bool(self.credentials.get_gemini_key(self.username))
         except Exception: has_key=False
         self.settings_panel.key_status.setText("Gemini key saved in Windows credential vault." if has_key else "Gemini API key not saved yet.")
-        self.connection_status.setText("Gemini key saved" if has_key else "Gemini only · add API key in Settings")
+        self.connection_status.setText("Local brain · "+self.settings.local_model+
+                                        (" · Gemini voice key saved" if has_key else " · Gemini voice key optional"))
 
-    def save_gemini_settings(self,api_key,model):
+    def save_gemini_settings(self,api_key,model,local_model):
         try:
             self.settings.set_model(model or self.config.model)
+            self.settings.set_local_model(local_model or self.settings.local_model)
             if api_key.strip(): self.credentials.save_gemini_key(self.username,api_key)
-            self.settings_panel.key.clear(); self.settings_panel.result.setText("Settings saved. The key was not written to this repository.")
+            self.settings_panel.key.clear()
+            self.settings_panel.result.setText("Local AI settings saved. Gemini key is used only for optional voice transcription.")
             self.settings_panel.result.setStyleSheet("color:#367447"); self.update_key_status()
             self.audit.record(self.username,"settings.saved","Gemini settings updated")
         except Exception as exc:
@@ -186,6 +216,9 @@ class MainWindow(QMainWindow):
         self.settings_panel.result.setText(str(result)+(" · Save the key to keep it." if unsaved_key.strip() else ""))
         self.settings_panel.result.setStyleSheet("color:#367447")
 
+    def make_local_brain(self):
+        return AssistantBrain(OllamaClient(self.settings.local_model,timeout=self.config.timeout))
+
     def process_user_text(self,text,from_voice=False):
         value=str(text or "").strip()
         if not value: return
@@ -197,15 +230,15 @@ class MainWindow(QMainWindow):
         action=parse_command(value)
         if action: self.handle_action(action,from_voice); return
         try:
-            brain=AssistantBrain(self.make_gemini_client())
+            brain=self.make_local_brain()
             history=self.memory.history_for_gemini(); device=get_device_summary()
-            self.assistant.set_voice_status("Gemini is thinking...")
-            self.start_task(lambda:brain.answer(history,device),
-                            lambda answer:self.on_gemini_answer(answer,from_voice,conversation_id),
-                            lambda error:self.on_gemini_error(error,from_voice,conversation_id))
-        except Exception as exc: self.on_gemini_error(str(exc),from_voice,conversation_id)
+            self.assistant.set_voice_status("Local brain is thinking...")
+            self.start_task(lambda:brain.answer(history,device,self.library_service.context_for_query(value)),
+                            lambda answer:self.on_brain_answer(answer,from_voice,conversation_id),
+                            lambda error:self.on_brain_error(error,from_voice,conversation_id))
+        except Exception as exc: self.on_brain_error(str(exc),from_voice,conversation_id)
 
-    def on_gemini_answer(self,answer,from_voice,conversation_id=None):
+    def on_brain_answer(self,answer,from_voice,conversation_id=None):
         content=str(answer)
         cid=conversation_id if conversation_id is not None else self.repository.active_id
         if cid is not None:
@@ -215,11 +248,11 @@ class MainWindow(QMainWindow):
         if cid==self.repository.active_id:
             self.assistant.add_message("assistant",content)
             self.refresh_conversations(cid)
-        self.assistant.set_voice_status("Gemini reply received.")
+        self.assistant.set_voice_status("Local model replied.")
         if from_voice or self.voice_active: self.voice.say(content)
 
-    def on_gemini_error(self,error,from_voice,conversation_id=None):
-        message="I could not answer: "+str(error)
+    def on_brain_error(self,error,from_voice,conversation_id=None):
+        message="Local brain could not answer: "+str(error)
         cid=conversation_id if conversation_id is not None else self.repository.active_id
         if cid is not None:
             self.repository.add_to(cid,"model",message)
@@ -230,6 +263,9 @@ class MainWindow(QMainWindow):
             self.refresh_conversations(cid)
         self.assistant.set_voice_status("Check Gemini Settings or your connection.")
         if from_voice or self.voice_active: self.voice.say(message)
+
+    def on_gemini_error(self,error,from_voice=False,conversation_id=None):
+        self.on_brain_error("Gemini voice transcription failed: "+str(error),from_voice,conversation_id)
 
     def on_gemini_error(self,error,from_voice=False,conversation_id=None):
         self.on_brain_error("Gemini voice transcription failed: "+str(error),from_voice,conversation_id)
@@ -260,7 +296,7 @@ class MainWindow(QMainWindow):
             self.assistant.add_message("assistant",result); self.memory.remember("model",result)
             self.audit.record(self.username,"pc.action",description)
             if from_voice or self.voice_active: self.voice.say(result)
-        except Exception as exc: self.on_gemini_error(str(exc),from_voice)
+        except Exception as exc: self.on_brain_error(str(exc),from_voice)
 
     def handle_control_button(self,name):
         if name=="lock": action=PCAction(ActionType.LOCK_PC,description="Lock this Windows session")
@@ -344,9 +380,9 @@ class MainWindow(QMainWindow):
     def analyze_file(self,path):
         try:
             filename=Path(path).name; content=self.file_manager.read_text(path)
-            question,ok=QInputDialog.getText(self,"Ask Gemini about file","What should Gemini explain?")
+            question,ok=QInputDialog.getText(self,"Ask local brain about file","What should POTATO explain?")
             if not ok: return
-            brain=AssistantBrain(self.make_gemini_client()); self.navigate("assistant")
+            brain=self.make_local_brain(); self.navigate("assistant")
             prompt=f"Please analyze {filename}: {question}"
             previous_id=self.repository.active_id
             self.assistant.add_message("user",prompt)
@@ -354,8 +390,70 @@ class MainWindow(QMainWindow):
             conversation_id=self.repository.active_id
             if previous_id!=conversation_id: self.refresh_conversations(conversation_id)
             self.start_task(lambda:brain.explain_file(filename,content,question or "Summarize this file."),
-                            lambda answer:self.on_gemini_answer(answer,False,conversation_id),
-                            lambda error:self.on_gemini_error(error,False,conversation_id))
+                            lambda answer:self.on_brain_answer(answer,False,conversation_id),
+                            lambda error:self.on_brain_error(error,False,conversation_id))
+        except Exception as exc: self.show_error(exc)
+
+    def refresh_library(self):
+        try: self.library.set_items(self.library_service.list_items())
+        except Exception as exc: self.logger.warning("Could not load Library: %s",exc)
+
+    def index_library_folder(self,folder):
+        self.library.status.setText("Indexing selected folder locally…")
+        self.start_task(lambda:self.library_service.index_folder(folder),
+                        lambda result:self._library_indexed(result),
+                        lambda error:self.library.status.setText("Library indexing failed: "+error))
+
+    def _library_indexed(self,result):
+        self.library.status.setText(f"Indexed {result['indexed']} text files from {result['root']}"
+                                    +(" · file limit reached" if result["limit_reached"] else ""))
+        self.refresh_library()
+
+    def search_library(self,query):
+        if not query:
+            self.refresh_library()
+            return
+        self.library.status.setText("Searching local Library…")
+        self.start_task(lambda:self.library_service.search(query),
+                        lambda items:self._library_search_done(items,query),
+                        lambda error:self.library.status.setText("Search failed: "+error))
+
+    def _library_search_done(self,items,query):
+        self.library.set_items(items)
+        self.library.status.setText(f"{len(items)} local results for: {query}")
+
+    def open_library_item(self,item_id):
+        try:
+            path,_=self.library_service.resolve_item(item_id)
+            answer=QMessageBox.question(self,"Open private Library file",
+                f"Open this local file in its Windows application?\\n\\n{path}",
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer!=QMessageBox.StandardButton.Yes: return
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            self.audit.record(self.username,"library.open",str(path))
+        except Exception as exc: self.show_error(exc)
+
+    def refresh_projects(self):
+        try: self.projects.set_projects(self.project_service.list_projects())
+        except Exception as exc: self.logger.warning("Could not load projects: %s",exc)
+
+    def create_project(self,name,project_type):
+        try:
+            project=self.project_service.create(name,project_type)
+            self.refresh_projects()
+            self.projects.status.setText(f"Created {project['name']} at {project['path']}")
+            self.audit.record(self.username,"project.created",project["name"])
+        except Exception as exc: self.show_error(exc)
+
+    def open_project(self,project_id):
+        try:
+            project=self.project_service.get(project_id)
+            self.file_manager.choose_root(project["path"])
+            self.files.current_path=str(self.file_manager.root)
+            self.files.root_path=str(self.file_manager.root)
+            self.navigate("files")
+            self.audit.record(self.username,"project.open",project["name"])
         except Exception as exc: self.show_error(exc)
 
     def add_reminder(self,text,due_at):
