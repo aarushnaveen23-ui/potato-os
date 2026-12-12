@@ -6,11 +6,10 @@ from pathlib import Path
 from PySide6.QtCore import QThread,Signal,QTimer,QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QStackedWidget,QMessageBox,QInputDialog,QDialog,QPlainTextEdit,QSystemTrayIcon,QStyle
-from brain.assistant import AssistantBrain
+from brain.agent import PotatoAgent
 from brain.gemini_client import GeminiClient,GeminiError
-from brain.ollama_client import OllamaClient
 from services.local_workspace import LibraryService,ProjectService
-from ui.workspace_panels import LocalSettingsPanel as SettingsPanel,LibraryPanel,ProjectsPanel
+from ui.workspace_panels import GeminiSettingsPanel,LibraryPanel,ProjectsPanel
 from core.config import AppConfig
 from core.paths import AppPaths
 from data.database import Database
@@ -21,13 +20,12 @@ from hands.pc_controller import PCController
 from hands.notifications import NotificationService
 from memory.conversation_memory import ConversationMemory
 from models.commands import ActionType,PCAction
-from models.command_parser import parse_command
 from perception.system_info import get_device_summary
 from safety.audit import AuditLog
 from safety.policy import SafetyPolicy
 from services.credential_store import CredentialStore
 from services.reminder_service import ReminderService
-from ui.panels import HomePanel,ControlsPanel,FileManagerPanel,SettingsPanel,RemindersPanel
+from ui.panels import HomePanel,ControlsPanel,FileManagerPanel,RemindersPanel
 from ui.chat_panel import AssistantPanel
 from voice.manager import VoiceManager
 
@@ -61,12 +59,12 @@ class MainWindow(QMainWindow):
         top=QWidget(); top.setObjectName("TopBar"); top_layout=QHBoxLayout(top); top_layout.setContentsMargins(18,8,18,8)
         brand=QLabel("🥔  POTATO OS"); brand.setStyleSheet("font-size:16px;font-weight:800")
         top_layout.addWidget(brand); top_layout.addStretch()
-        self.connection_status=QLabel("Local brain · Ollama"); self.connection_status.setObjectName("Muted")
+        self.connection_status=QLabel("Gemini AI · API"); self.connection_status.setObjectName("Muted")
         top_layout.addWidget(self.connection_status); top_layout.addSpacing(16); top_layout.addWidget(QLabel("👤 "+username))
         outer.addWidget(top)
         self.stack=QStackedWidget(); outer.addWidget(self.stack,1)
         self.home=HomePanel(username); self.assistant=AssistantPanel(); self.controls=ControlsPanel()
-        self.files=FileManagerPanel(); self.settings_panel=SettingsPanel(); self.reminders=RemindersPanel()
+        self.files=FileManagerPanel(); self.settings_panel=GeminiSettingsPanel(); self.reminders=RemindersPanel()
         self.library=LibraryPanel(); self.projects=ProjectsPanel()
         self.pages={"home":self.home,"assistant":self.assistant,"controls":self.controls,
                     "files":self.files,"library":self.library,"projects":self.projects,
@@ -93,7 +91,7 @@ class MainWindow(QMainWindow):
         self.files.analyze_file.connect(self.analyze_file)
         self.settings_panel.save_key.connect(self.save_gemini_settings)
         self.settings_panel.test_key.connect(self.test_gemini_settings)
-        self.settings_panel.test_local.connect(self.test_local_brain)
+        self.settings_panel.remove_key_requested.connect(self.remove_gemini_key)
         self.reminders.create_reminder.connect(self.add_reminder)
         self.library.index_folder_requested.connect(self.index_library_folder)
         self.library.search_requested.connect(self.search_library)
@@ -105,7 +103,6 @@ class MainWindow(QMainWindow):
         self.voice.speech_finished.connect(self.on_voice_speech_finished)
         self.voice.error.connect(self.on_voice_error)
         self.settings_panel.model.setText(self.settings.model)
-        self.settings_panel.local_model.setText(self.settings.local_model)
         self.timer=QTimer(self); self.timer.timeout.connect(self.update_clock); self.timer.start(1000)
         self.reminder_timer=QTimer(self); self.reminder_timer.timeout.connect(self.check_reminders); self.reminder_timer.start(15000)
         self.tray=None
@@ -164,7 +161,6 @@ class MainWindow(QMainWindow):
         if page=="projects": self.refresh_projects()
         if page=="settings":
             self.settings_panel.model.setText(self.settings.model)
-            self.settings_panel.local_model.setText(self.settings.local_model)
         if page=="reminders": self.reload_reminders()
 
     def start_task(self,function,success,failure=None):
@@ -190,35 +186,31 @@ class MainWindow(QMainWindow):
         try: has_key=bool(self.credentials.get_gemini_key(self.username))
         except Exception: has_key=False
         self.settings_panel.key_status.setText("Gemini key saved in Windows credential vault." if has_key else "Gemini API key not saved yet.")
-        self.connection_status.setText("Local brain · "+self.settings.local_model+
-                                        (" · Gemini voice key saved" if has_key else " · Gemini voice key optional"))
+        self.connection_status.setText("Gemini brain · "+self.settings.model+
+                                        (" · API key saved" if has_key else " · API key not configured"))
 
-    def save_gemini_settings(self,api_key,model,local_model):
+    def save_gemini_settings(self,api_key,model):
         try:
             self.settings.set_model(model or self.config.model)
-            self.settings.set_local_model(local_model or self.settings.local_model)
-            if api_key.strip(): self.credentials.save_gemini_key(self.username,api_key)
+            if api_key.strip():
+                self.credentials.save_gemini_key(self.username,api_key)
             self.settings_panel.key.clear()
-            self.settings_panel.result.setText("Local AI settings saved. Gemini key is used only for optional voice transcription.")
-            self.settings_panel.result.setStyleSheet("color:#367447"); self.update_key_status()
-            self.audit.record(self.username,"settings.saved","Gemini settings updated")
-        except Exception as exc:
-            self.settings_panel.result.setText(str(exc)); self.settings_panel.result.setStyleSheet("color:#a4472e")
-
-    def test_local_brain(self):
-        self.settings_panel.result.setText("Testing local Ollama model...")
-        try:
-            model=self.settings_panel.local_model.text().strip()
-            client=OllamaClient(model,timeout=self.config.timeout)
-            self.start_task(client.test_connection,
-                            lambda result:self._local_brain_test_complete(result),
-                            lambda error:self.settings_panel.result.setText(error))
+            self.settings_panel.result.setText("Gemini settings saved. The API key is stored in the Windows Credential Vault.")
+            self.settings_panel.result.setStyleSheet("color:#367447")
+            self.update_key_status()
+            self.audit.record(self.username,"settings.saved","Gemini brain settings updated")
         except Exception as exc:
             self.settings_panel.result.setText(str(exc))
+            self.settings_panel.result.setStyleSheet("color:#a4472e")
 
-    def _local_brain_test_complete(self,result):
-        self.settings_panel.result.setText(str(result)+" · Save AI settings to keep this model.")
-        self.settings_panel.result.setStyleSheet("color:#367447")
+    def remove_gemini_key(self):
+        try:
+            self.credentials.delete_gemini_key(self.username)
+            self.settings_panel.key.clear()
+            self.settings_panel.result.setText("Saved Gemini key removed from the Windows Credential Vault.")
+            self.update_key_status()
+        except Exception as exc:
+            self.settings_panel.result.setText(str(exc))
 
     def test_gemini_settings(self,api_key,model):
         self.settings_panel.result.setText("Testing Gemini connection...")
@@ -233,8 +225,8 @@ class MainWindow(QMainWindow):
         self.settings_panel.result.setText(str(result)+(" · Save the key to keep it." if unsaved_key.strip() else ""))
         self.settings_panel.result.setStyleSheet("color:#367447")
 
-    def make_local_brain(self):
-        return AssistantBrain(OllamaClient(self.settings.local_model,timeout=self.config.timeout))
+    def make_agent(self):
+        return PotatoAgent(self.make_gemini_client())
 
     def process_user_text(self,text,from_voice=False):
         value=str(text or "").strip()
@@ -244,7 +236,7 @@ class MainWindow(QMainWindow):
         conversation_id=self.repository.active_id
         if previous_id!=conversation_id:
             self.refresh_conversations(conversation_id)
-        action=parse_command(value)
+        action=PotatoAgent.route_pc_command(value)
         if action:
             self.handle_action(action,from_voice)
             return
@@ -286,13 +278,29 @@ class MainWindow(QMainWindow):
             self.on_brain_answer(reply,from_voice,conversation_id)
             return
         try:
-            brain=self.make_local_brain()
-            history=self.memory.history_for_gemini(); device=get_device_summary()
-            self.assistant.set_voice_status("Local brain is thinking...")
-            self.start_task(lambda:brain.answer(history,device,self.library_service.context_for_query(value)),
+            agent=self.make_agent()
+            history=self.memory.history_for_gemini()
+            device=get_device_summary()
+            local_context=self.library_service.context_for_query(value)
+            approved_context=""
+            if local_context:
+                sources=re.findall(r"\[Private local source: ([^\]]+)\]",local_context)
+                source_list="\n".join(sources[:4])
+                choice=QMessageBox.question(
+                    self,"Share selected file excerpts with Gemini?",
+                    "POTATO found relevant text in your approved Private Library.\n\n"
+                    "To use it for this answer, matching excerpts will be sent to Google Gemini API. "
+                    "Continue?\n\n"+source_list,
+                    QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No)
+                if choice==QMessageBox.StandardButton.Yes:
+                    approved_context=local_context
+            self.assistant.set_voice_status("Gemini is thinking...")
+            self.start_task(lambda:agent.respond(history,device,approved_context),
                             lambda answer:self.on_brain_answer(answer,from_voice,conversation_id),
                             lambda error:self.on_brain_error(error,from_voice,conversation_id))
-        except Exception as exc: self.on_brain_error(str(exc),from_voice,conversation_id)
+        except Exception as exc:
+            self.on_brain_error(str(exc),from_voice,conversation_id)
 
     def on_brain_answer(self,answer,from_voice,conversation_id=None):
         content=str(answer)
@@ -304,11 +312,11 @@ class MainWindow(QMainWindow):
         if cid==self.repository.active_id:
             self.assistant.add_message("assistant",content)
             self.refresh_conversations(cid)
-        self.assistant.set_voice_status("Local model replied.")
+        self.assistant.set_voice_status("Gemini replied.")
         if from_voice or self.voice_active: self.voice.say(content)
 
     def on_brain_error(self,error,from_voice,conversation_id=None):
-        message="Local brain could not answer: "+str(error)
+        message="POTATO could not answer: "+str(error)
         cid=conversation_id if conversation_id is not None else self.repository.active_id
         if cid is not None:
             self.repository.add_to(cid,"model",message)
@@ -317,14 +325,11 @@ class MainWindow(QMainWindow):
         if cid==self.repository.active_id:
             self.assistant.add_message("assistant",message)
             self.refresh_conversations(cid)
-        self.assistant.set_voice_status("Check Gemini Settings or your connection.")
+        self.assistant.set_voice_status("Check Gemini Settings, API quota, or internet connection.")
         if from_voice or self.voice_active: self.voice.say(message)
 
     def on_gemini_error(self,error,from_voice=False,conversation_id=None):
-        self.on_brain_error("Gemini voice transcription failed: "+str(error),from_voice,conversation_id)
-
-    def on_gemini_error(self,error,from_voice=False,conversation_id=None):
-        self.on_brain_error("Gemini voice transcription failed: "+str(error),from_voice,conversation_id)
+        self.on_brain_error("Gemini request failed: "+str(error),from_voice,conversation_id)
 
     def on_voice_speech_finished(self):
         if self.voice_active:
@@ -377,7 +382,7 @@ class MainWindow(QMainWindow):
     def handle_voice_audio(self,audio):
         if self.voice_active:
             self.voice.pause_capture()
-        self.assistant.set_voice_status("Processing your speech...")
+        self.assistant.set_voice_status("Sending audio to Gemini for transcription...")
         try:
             client=self.make_gemini_client()
             self.start_task(lambda:client.transcribe_audio(audio),
@@ -436,16 +441,24 @@ class MainWindow(QMainWindow):
     def analyze_file(self,path):
         try:
             filename=Path(path).name; content=self.file_manager.read_text(path)
-            question,ok=QInputDialog.getText(self,"Ask local brain about file","What should POTATO explain?")
+            question,ok=QInputDialog.getText(self,"Ask POTATO about file","What should POTATO explain?")
             if not ok: return
-            brain=self.make_local_brain(); self.navigate("assistant")
+            choice=QMessageBox.question(
+                self,"Send selected file to Gemini?",
+                "The selected file's text will be sent to Google Gemini API for analysis. Continue?",
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if choice!=QMessageBox.StandardButton.Yes:
+                return
+            brain=self.make_agent()
+            self.navigate("assistant")
             prompt=f"Please analyze {filename}: {question}"
             previous_id=self.repository.active_id
             self.assistant.add_message("user",prompt)
             self.memory.remember("user",prompt)
             conversation_id=self.repository.active_id
             if previous_id!=conversation_id: self.refresh_conversations(conversation_id)
-            self.start_task(lambda:brain.explain_file(filename,content,question or "Summarize this file."),
+            self.start_task(lambda:brain.inspect_file(filename,content,question or "Summarize this file."),
                             lambda answer:self.on_brain_answer(answer,False,conversation_id),
                             lambda error:self.on_brain_error(error,False,conversation_id))
         except Exception as exc: self.show_error(exc)

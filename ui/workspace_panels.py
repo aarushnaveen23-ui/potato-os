@@ -5,46 +5,53 @@ from PySide6.QtWidgets import (
 )
 
 
-class LocalSettingsPanel(QWidget):
-    save_key = Signal(str, str, str)
+class GeminiSettingsPanel(QWidget):
+    save_key = Signal(str, str)
     test_key = Signal(str, str)
-    test_local = Signal()
+    remove_key_requested = Signal()
 
     def __init__(self):
         super().__init__()
         root = QVBoxLayout(self)
-        title = QLabel("AI Brain & Voice Settings")
-        title.setStyleSheet("font-size:22px;font-weight:700")
+        root.setContentsMargins(28, 24, 28, 24)
+        root.setSpacing(12)
+
+        title = QLabel("POTATO AI · Gemini Settings")
+        title.setStyleSheet("font-size:24px;font-weight:800")
         root.addWidget(title)
-        intro = QLabel("Main chat brain runs locally through Ollama. Private Library excerpts stay on this PC.")
+
+        intro = QLabel(
+            "POTATO's desktop agent, memory, tools and PC controls run in this Python app. "
+            "Gemini API provides the language reasoning and coding responses."
+        )
         intro.setWordWrap(True)
         root.addWidget(intro)
-        self.local_model = QLineEdit("qwen2.5-coder:7b")
-        self.local_model.setPlaceholderText("Exact model name shown by ollama list")
-        root.addWidget(QLabel("Local reasoning / coding model"))
-        root.addWidget(self.local_model)
+
+        root.addWidget(QLabel("Gemini model ID"))
         self.model = QLineEdit("gemini-3.5-flash-lite")
-        self.model.setPlaceholderText("Gemini model used only for optional voice transcription")
-        root.addWidget(QLabel("Gemini speech transcription model"))
+        self.model.setPlaceholderText("Enter a model ID available to your Gemini API key")
         root.addWidget(self.model)
+
+        root.addWidget(QLabel("Gemini API key"))
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key.setPlaceholderText("Optional Gemini API key for voice transcription")
-        root.addWidget(QLabel("Optional Gemini API key"))
+        self.key.setPlaceholderText("Paste your new API key here inside POTATO OS")
         root.addWidget(self.key)
+
         row = QHBoxLayout()
-        save = QPushButton("Save AI settings")
+        save = QPushButton("Save API settings")
         save.setObjectName("Primary")
-        save.clicked.connect(lambda: self.save_key.emit(self.key.text(), self.model.text(), self.local_model.text()))
-        test = QPushButton("Test Gemini voice connection")
+        save.clicked.connect(lambda: self.save_key.emit(self.key.text(), self.model.text()))
+        test = QPushButton("Test Gemini connection")
         test.clicked.connect(lambda: self.test_key.emit(self.key.text(), self.model.text()))
-        local_test = QPushButton("Test local brain")
-        local_test.clicked.connect(self.test_local.emit)
+        remove = QPushButton("Remove saved key")
+        remove.clicked.connect(self.remove_key_requested.emit)
         row.addWidget(save)
-        row.addWidget(local_test)
         row.addWidget(test)
+        row.addWidget(remove)
         root.addLayout(row)
-        self.key_status = QLabel("Local inference has no cloud daily quota, but speed/context depend on your PC and model.")
+
+        self.key_status = QLabel("Gemini API key is not configured.")
         self.key_status.setWordWrap(True)
         self.key_status.setObjectName("Muted")
         self.result = QLabel("")
@@ -52,11 +59,15 @@ class LocalSettingsPanel(QWidget):
         root.addWidget(self.key_status)
         root.addWidget(self.result)
         root.addStretch()
-        info = QLabel("Gemini API is not storage. Chats, pins, Library indexes and Projects are stored locally in SQLite. Install Ollama and a model separately.")
+
+        info = QLabel(
+            "Security: saved keys are stored in the Windows Credential Vault, not in GitHub or source files. "
+            "Chat history and Library indexes remain on this PC. Selected file excerpts are sent to Gemini "
+            "only after you approve the in-app confirmation. Gemini usage has model, quota and account limits."
+        )
         info.setWordWrap(True)
         info.setObjectName("Muted")
         root.addWidget(info)
-
 
 class LibraryPanel(QWidget):
     index_folder_requested = Signal(str)
@@ -71,7 +82,7 @@ class LibraryPanel(QWidget):
         title = QLabel("Private Library")
         title.setStyleSheet("font-size:24px;font-weight:800")
         root.addWidget(title)
-        description = QLabel("Index only folders you choose. Text remains in the local POTATO database; nothing is uploaded.")
+        description = QLabel("Index only folders you choose. File names and excerpts stay local unless you approve sending relevant text to Gemini for a specific request.")
         description.setWordWrap(True)
         description.setObjectName("Muted")
         root.addWidget(description)
