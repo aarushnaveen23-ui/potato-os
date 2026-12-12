@@ -63,7 +63,7 @@ class LibraryService:
 
     def search(self, query, limit=30):
         terms = []
-        for term in re.findall(r"[\\w.-]{2,}", str(query or "").casefold()):
+        for term in re.findall(r"[\w.-]{2,}", str(query or "").casefold()):
             if term not in terms:
                 terms.append(term)
         return self.db.search_library_items(self.username, terms[:8], limit)
@@ -80,14 +80,10 @@ class LibraryService:
             path.relative_to(root)
         except ValueError as exc:
             raise PermissionError("This file is outside its approved Library folder.") from exc
-        current = root
-        for part in path.relative_to(root).parts:
-            current = current / part
-            if current.is_symlink():
-                raise PermissionError("Symbolic links are not allowed in Library files.")
         return path, item
 
     def context_for_query(self, query, max_chars=9000):
+        newline = chr(10)
         parts = []
         total = 0
         for item in self.search(query, limit=4):
@@ -96,12 +92,12 @@ class LibraryService:
                 excerpt = path.read_text(encoding="utf-8", errors="replace")[:4000]
             except (OSError, ValueError, PermissionError):
                 continue
-            block = f"\\n[Private local source: {path}]\\n{excerpt}\\n"
+            block = f"{newline}[Private local source: {path}]{newline}{excerpt}{newline}"
             if total + len(block) > max_chars:
                 break
             parts.append(block)
             total += len(block)
-        return "\\n".join(parts)
+        return newline.join(parts)
 
 
 class ProjectService:
@@ -115,7 +111,7 @@ class ProjectService:
     @staticmethod
     def safe_name(value):
         name = re.sub(r"[^A-Za-z0-9 _-]", "", str(value or "")).strip()
-        name = re.sub(r"\\s+", "-", name)[:60].strip("-_")
+        name = re.sub(r"\s+", "-", name)[:60].strip("-_")
         if not name:
             raise ValueError("Enter a project name using letters or numbers.")
         return name
@@ -128,22 +124,45 @@ class ProjectService:
         target = (self.root / safe).resolve()
         target.relative_to(self.root.resolve())
         target.mkdir(parents=False, exist_ok=False)
+        nl = chr(10)
         templates = {
             "python": {
-                "README.md": f"# {safe}\\n\\nYour POTATO OS Python project.\\n",
-                "main.py": f'def main():\\n    print("Hello from {safe}!")\\n\\nif __name__ == "__main__":\\n    main()\\n',
-                ".gitignore": "__pycache__/\\n.venv/\\n*.pyc\\n",
+                "README.md": f"# {safe}{nl}{nl}Your POTATO OS Python project.{nl}",
+                "main.py": nl.join([
+                    "def main():",
+                    f'    print("Hello from {safe}!")',
+                    "",
+                    'if __name__ == "__main__":',
+                    "    main()",
+                    "",
+                ]),
+                ".gitignore": nl.join(["__pycache__/", ".venv/", "*.pyc", ""]),
             },
             "web": {
-                "README.md": f"# {safe}\\n\\nYour POTATO OS web project.\\n",
-                "index.html": f'<!doctype html>\\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{safe}</title><link rel="stylesheet" href="style.css"></head><body><main><h1>{safe}</h1><p>Your project starts here.</p></main><script src="app.js"></script></body></html>\\n',
-                "style.css": "body{font-family:Segoe UI,Arial,sans-serif;margin:3rem;background:#fff7eb;color:#493723}\\n",
-                "app.js": f'console.log("{safe} is ready");\\n',
+                "README.md": f"# {safe}{nl}{nl}Your POTATO OS web project.{nl}",
+                "index.html": nl.join([
+                    "<!doctype html>",
+                    '<html lang="en">',
+                    "<head>",
+                    '  <meta charset="utf-8">',
+                    '  <meta name="viewport" content="width=device-width,initial-scale=1">',
+                    f"  <title>{safe}</title>",
+                    '  <link rel="stylesheet" href="style.css">',
+                    "</head>",
+                    "<body>",
+                    f"  <main><h1>{safe}</h1><p>Your project starts here.</p></main>",
+                    '  <script src="app.js"></script>',
+                    "</body>",
+                    "</html>",
+                    "",
+                ]),
+                "style.css": "body{font-family:Segoe UI,Arial,sans-serif;margin:3rem;background:#fff7eb;color:#493723}" + nl,
+                "app.js": f'console.log("{safe} is ready");{nl}',
             },
-            "empty": {"README.md": f"# {safe}\\n\\nProject workspace created by POTATO OS.\\n"},
+            "empty": {"README.md": f"# {safe}{nl}{nl}Project workspace created by POTATO OS.{nl}"},
         }
         for filename, content in templates[kind].items():
-            with (target / filename).open("x", encoding="utf-8", newline="\\n") as handle:
+            with (target / filename).open("x", encoding="utf-8", newline="") as handle:
                 handle.write(content)
         project_id = self.db.create_project(
             self.username, safe, kind, str(target), datetime.now(timezone.utc).isoformat()

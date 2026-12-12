@@ -232,7 +232,7 @@ class MainWindow(QMainWindow):
         if action:
             self.handle_action(action,from_voice)
             return
-        library_match=re.fullmatch(r"(?:search|find)\\s+(?:my\\s+)?(?:private\\s+)?(?:library|files?)\\s+(?:for\\s+)?(.+)",value,re.IGNORECASE)
+        library_match=re.fullmatch(r"(?:search|find)\s+(?:my\s+)?(?:private\s+)?(?:library|files?)\s+(?:for\s+)?(.+)",value,re.IGNORECASE)
         if library_match:
             query=library_match.group(1).strip()
             self.navigate("library")
@@ -240,7 +240,7 @@ class MainWindow(QMainWindow):
             self.search_library(query)
             self.on_brain_answer(f"Searching your approved Private Library folders for: {query}",from_voice,conversation_id)
             return
-        project_match=re.fullmatch(r"open\\s+(?:my\\s+)?project\\s+(.+)",value,re.IGNORECASE)
+        project_match=re.fullmatch(r"open\s+(?:my\s+)?project\s+(.+)",value,re.IGNORECASE)
         if project_match:
             requested=project_match.group(1).strip().casefold()
             matches=[p for p in self.project_service.list_projects() if p["name"].casefold()==requested]
@@ -253,7 +253,7 @@ class MainWindow(QMainWindow):
                        if not matches else "More than one project matched. Please select one in the Projects panel.")
                 self.on_brain_answer(reply,from_voice,conversation_id)
             return
-        file_match=re.fullmatch(r"open\\s+(?:my\\s+)?(?:private\\s+)?file\\s+(.+)",value,re.IGNORECASE)
+        file_match=re.fullmatch(r"open\s+(?:my\s+)?(?:private\s+)?file\s+(.+)",value,re.IGNORECASE)
         if file_match:
             requested=file_match.group(1).strip().casefold()
             matches=[item for item in self.library_service.search(requested,limit=50)
