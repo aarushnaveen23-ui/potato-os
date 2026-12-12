@@ -265,7 +265,7 @@ class AssistantPanel(QWidget):
         chips.addStretch()
         layout.addLayout(chips)
         layout.addStretch()
-        self.message_layout.addWidget(self.welcome)
+        self.message_layout.insertWidget(max(0,self.message_layout.count()-1),self.welcome)
 
     def _remove_welcome(self):
         if self.welcome is not None:
